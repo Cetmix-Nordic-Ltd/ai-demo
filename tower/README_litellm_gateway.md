@@ -49,6 +49,13 @@ LiteLLM-gateway ──(Docker-verkko "tower", http://<ollama>:11434)──► Ol
 3. *If Record Exists*: **Skip record**.
 4. **Import**.
 
+**Päivitys** (Toweriin, johon template on jo tuotu): *Skip record* luo vain uudet tietueet (komennot, lennot,
+muuttujat), mutta ei muuta olemassa olevia. Uudet toiminnot ja lokit jet-templateen sekä muutokset
+olemassa oleviin komentoihin tulevat vain, jos tuot tiedoston tilassa **Update existing record**. Se kuitenkin
+kirjoittaa tiedoston arvot kaikkien täsmäävien tietueiden päälle, myös käsin tehtyjen muutosten. Jos olet
+muokannut templatea Towerissa, tuo *Skip record* -tilassa ja lisää uudet toiminnot ja lokit jet-templateen käsin.
+Lokinäkymät kopioituvat jetille sen luonnissa, joten olemassa olevalle jetille uusi lokinäkymä lisätään käsin.
+
 ## 3. Salaisuudet
 
 Kohdassa **Cetmix Tower > Settings > Keys and Secrets** aseta arvot seuraaville salaisuuksille.
@@ -172,8 +179,7 @@ Tunnetut rajoitukset:
 
 **Towerista (ei vaadi hallintanäkymää):**
 
-1. Avaa gateway-jet ja valitse **Run Command** > **Create LiteLLM virtual key**.
-2. Anna velhossa ajokohtaiset arvot:
+1. Avaa gateway-jet (tila *Running*) ja lisää sille *Configuration*-välilehdellä muuttujien arvot:
 
    | Muuttuja | Esimerkki | Pakollinen |
    |---|---|---|
@@ -181,7 +187,30 @@ Tunnetut rajoitukset:
    | `litellm_key_models` | `claude-sonnet,claude-haiku` | ei (tyhjä = kaikki mallit) |
    | `litellm_key_max_budget` | `50` | ei (USD / 30 päivää, tyhjä = ei rajaa) |
 
-3. Aja komento. Tuloste on JSONia, ja uusi avain (`sk-…`) on kentässä `"key"`.
+2. Aja jetin toiminto **Create virtual key**. Ajon lokissa on JSON, ja uusi avain (`sk-…`) on kentässä `"key"`.
+3. Poista arvot jetiltä tai jätä ne seuraavaa kertaa varten. Niissä ei ole salaisuuksia.
+
+Arvot annetaan jetille, koska **Run Command** -velho ei tarjoa ajokohtaisia arvoja (*Configuration Values*),
+kun komento ajetaan jetille. Velho näyttää ne vain, kun komento ajetaan yhdelle palvelimelle ilman jettiä.
+
+**Avainten listaus:** lokinäkymä **LiteLLM virtual keys** näyttää gatewayn avaimet (enintään 100): nimen
+(`key_alias`), lyhennetyn avaimen (`key_name`, esim. `sk-...abcd`), sallitut mallit (`models`, tyhjä = kaikki)
+ja kulutuksen. Täysiä avaimia se ei näytä.
+
+**Mallien vaihto olemassa olevalle avaimelle** (avain pysyy samana, Odoota ei tarvitse muuttaa):
+
+1. Katso nykyiset mallit lokista **LiteLLM virtual keys**.
+2. Lisää gateway-jetille arvot `litellm_key` = avain (`sk-…`) ja `litellm_key_models` = **koko uusi lista**,
+   esim. `claude-sonnet,local-qwen3-4b`. Lista korvaa vanhan.
+3. Aja jetin toiminto **Update key models**. Onnistunut ajo tyhjentää `litellm_key`:n jetiltä. Jos ajo
+   epäonnistuu, avain jää jetille uutta yritystä varten: poista se käsin, jos luovut muutoksesta.
+4. Tarkista tulos lokista **LiteLLM virtual keys**.
+
+Uuden mallin on oltava gatewayn `config.yaml`:ssa ennen kuin se annetaan avaimelle.
+
+Jos jetiltä puuttuvat nämä toiminnot tai jetille ei voi valita muuttujaa (`litellm_key` tai `litellm_key_*`),
+Tower on tuotu vanhemmasta templatesta: ks. luku 2, *Päivitys*. Jetille voi valita vain muuttujia, joita
+jet-templaten toiminnot, lokit tai arvot käyttävät (kenttä **Allowed Variables**).
 
 Komento kutsuu gatewayn API:a Docker-verkon sisältä gatewayn master-avaimella, joka pysyy Towerin salaisuutena.
 **Uusi avain jää kuitenkin selväkielisenä Towerin komentolokiin**, ja sen näkevät kaikki, jotka saavat lukea
@@ -389,8 +418,8 @@ Sen päivittämiseksi tuo tiedosto *Update existing record* -tilassa tai kopioi 
 
 ### 11.4 Odoo
 
-- Jos Odoon avain on rajattu malleihin (`litellm_key_models`), luo uusi avain, jossa on myös `local-qwen3-4b`,
-  tai lisää malli avaimelle hallintanäkymässä.
+- Jos Odoon avain on rajattu malleihin, lisää sille `local-qwen3-4b` gateway-jetin toiminnolla
+  **Update key models** (luku 7.2) tai hallintanäkymässä.
 - Luo toinen AI Connection: sama Url ja avain, **Model** `local-qwen3-4b`. Temperature-kenttä toimii
   paikallisilla malleilla.
 - Discuss-botin asetukset paikalliselle mallille: ks. moduulin [`ai_connection_discuss_bot` README](../ai_connection_discuss_bot/README.md), kohta

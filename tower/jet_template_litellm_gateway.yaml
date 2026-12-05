@@ -48,6 +48,13 @@ manifest:
     'litellm_ollama_url' and 'litellm_ollama_models' on the gateway Jet before
     Prepare, or add the entries to an existing gateway's config.yaml file record.
 
+    Virtual keys (running gateway Jet): the 'LiteLLM virtual keys' log lists the
+    keys with their models; the Jet actions 'Create virtual key' and 'Update key
+    models' create a key and change the models of an existing one. Their input is
+    set as variable values on the Jet before the action (the Run Command wizard
+    offers no custom values for a Jet). 'Update key models' clears 'litellm_key'
+    from the Jet when it succeeds.
+
     Odoo side: install ai_connection_openai, create an AI Connection of kind
     OpenAI with URL = the Jet's 'litellm_internal_url', Model = a model_name from
     config.yaml (claude-sonnet, claude-opus, claude-haiku) and API key = a LiteLLM
@@ -787,7 +794,7 @@ records:
   applied_expression: false
   validation_pattern: ^[a-z0-9][a-z0-9_-]*$
   validation_message: Lowercase letters, digits, '-' and '_', e.g. odoo-acme-prod.
-  note: Name of the LiteLLM virtual key created by 'Create LiteLLM virtual key', e.g. odoo-acme-prod. Give it as a custom value when running the command.
+  note: Name of the LiteLLM virtual key made by the Jet action 'Create virtual key', e.g. odoo-acme-prod. Set it on the gateway Jet before the action.
 - cetmix_tower_model: variable
   reference: litellm_key_models
   name: LiteLLM Key Models
@@ -798,7 +805,10 @@ records:
   applied_expression: false
   validation_pattern: ^[a-z0-9._-]+(,[a-z0-9._-]+)*$
   validation_message: Comma separated model names from config.yaml, no spaces, e.g. claude-sonnet,claude-haiku
-  note: Models the new virtual key may use, comma separated model_name values from config.yaml (e.g. claude-sonnet,claude-haiku). Empty = all models.
+  note: |-
+    Models a virtual key may use, comma separated model_name values from config.yaml (e.g. claude-sonnet,claude-haiku).
+    Set on the gateway Jet. 'Create virtual key': empty = all models. 'Update key models': the full new list - it REPLACES
+    the old one; empty = no change.
 - cetmix_tower_model: variable
   reference: litellm_key_max_budget
   name: LiteLLM Key Max Budget
@@ -810,6 +820,19 @@ records:
   validation_pattern: ^[0-9]+(\.[0-9]+)?$
   validation_message: A number in USD, e.g. 50
   note: Spend limit of the new virtual key in USD per 30 days. Empty = no limit.
+- cetmix_tower_model: variable
+  reference: litellm_key
+  name: LiteLLM Virtual Key
+  tag_ids:
+  - litellm
+  access_level: manager
+  variable_type: s
+  applied_expression: false
+  validation_pattern: ^sk-[A-Za-z0-9_-]+$
+  validation_message: A LiteLLM virtual key, sk-...
+  note: |-
+    Existing virtual key (sk-...) whose models the Jet action 'Update key models' changes. Set it on the gateway Jet just
+    before the action; the action clears it when it succeeds. Never set it on the template or globally.
 - cetmix_tower_model: variable
   reference: litellm_ollama_url
   name: LiteLLM Ollama URL
@@ -1303,7 +1326,7 @@ records:
   allow_parallel_run: false
   note: |-
     Creates a LiteLLM virtual key (POST /key/generate with this gateway's master key) for an Odoo instance, without the admin UI.
-    Run it on the gateway Jet (Jet > Run Command) and give custom values: litellm_key_alias (required), optionally
+    Run through the Jet action 'Create virtual key'. Set on the gateway Jet first: litellm_key_alias (required), optionally
     litellm_key_models (e.g. claude-sonnet,claude-haiku) and litellm_key_max_budget (USD per 30 days).
     The command output is JSON; the new key is in the "key" field (sk-...). Copy it into the Odoo AI Connection.
     NB: the key is plain text in this command log - anyone who can read Tower command logs can see it.
@@ -1347,6 +1370,67 @@ records:
   allow_parallel_run: false
   note: Destroy step, after the database is dropped. Removes the LiteLLM Postgres role. Idempotent.
   action: ssh_command
+  path: false
+  server_status: false
+  no_split_for_sudo: false
+  if_file_exists: skip
+  disconnect_file: false
+  fly_here: false
+  git_file_name: false
+- cetmix_tower_model: command
+  reference: list_litellm_virtual_keys
+  name: List LiteLLM virtual keys
+  tag_ids:
+  - litellm
+  - log
+  access_level: manager
+  code: |-
+    docker run --rm --network {{ tower_docker_network }} curlimages/curl:8.11.1 -sS --fail-with-body -G http://{{ litellm_internal_host }}:4000/key/list --data-urlencode 'return_full_object=true' --data-urlencode 'size=100' -H 'Authorization: Bearer #!cxtower.secret.{{ litellm_master_key_secret }}!#'
+  allow_parallel_run: true
+  note: Log view. GET /key/list - the gateway's virtual keys (first 100) with alias, abbreviated key (key_name, sk-...abcd), models and spend. No full keys. Read-only.
+  action: ssh_command
+  path: false
+  server_status: false
+  no_split_for_sudo: false
+  if_file_exists: skip
+  disconnect_file: false
+  fly_here: false
+  git_file_name: false
+- cetmix_tower_model: command
+  reference: update_litellm_virtual_key_models
+  name: Update LiteLLM virtual key models
+  tag_ids:
+  - litellm
+  - ai
+  access_level: manager
+  code: |-
+    docker run --rm --network {{ tower_docker_network }} curlimages/curl:8.11.1 -sS --fail-with-body -X POST http://{{ litellm_internal_host }}:4000/key/update -H 'Authorization: Bearer #!cxtower.secret.{{ litellm_master_key_secret }}!#' -H 'Content-Type: application/json' -d '{"key": "{{ litellm_key }}"{% if litellm_key_models %}, "models": [{% for m in litellm_key_models.split(",") %}"{{ m.strip() }}"{% if not loop.last %}, {% endif %}{% endfor %}]{% endif %}}'
+  allow_parallel_run: false
+  note: |-
+    POST /key/update: replaces the models of the virtual key in 'litellm_key' with the list in 'litellm_key_models'.
+    The key itself stays the same, so Odoo needs no change. Empty 'litellm_key_models' sends no models (no change).
+    Run through the Jet action 'Update key models'. NB: the key is plain text in this command log.
+  action: ssh_command
+  path: false
+  server_status: false
+  no_split_for_sudo: false
+  if_file_exists: skip
+  disconnect_file: false
+  fly_here: false
+  git_file_name: false
+- cetmix_tower_model: command
+  reference: clear_litellm_key_on_jet
+  name: Clear LiteLLM key on jet
+  tag_ids:
+  - litellm
+  - jets
+  access_level: manager
+  code: |
+    jet.set_variable_value("litellm_key", False)
+    result = {"exit_code": 0, "message": "Cleared 'litellm_key' on the Jet."}
+  allow_parallel_run: false
+  note: Last step of 'Update key models'. Empties 'litellm_key' on the Jet so the virtual key is not kept in the Jet's variables.
+  action: python_code
   path: false
   server_status: false
   no_split_for_sudo: false
@@ -1676,6 +1760,52 @@ records:
     The public LiteLLM image is left on the host - remove it with 'docker image prune' if no longer needed.
   on_error_action: e
   custom_exit_code: 0
+- cetmix_tower_model: plan
+  reference: create_litellm_virtual_key_plan
+  name: Create LiteLLM virtual key
+  tag_ids:
+  - litellm
+  - ai
+  access_level: manager
+  allow_parallel_run: false
+  color: 0
+  line_ids:
+  - reference: create_litellm_virtual_key_plan_line_10
+    sequence: 10
+    command_id: create_litellm_virtual_key
+    path: false
+    use_sudo: false
+    condition: false
+  note: Creates a virtual key from 'litellm_key_alias', 'litellm_key_models' and 'litellm_key_max_budget' set on the Jet. The new key (sk-...) is in the "key" field of the plan log.
+  on_error_action: e
+  custom_exit_code: 0
+- cetmix_tower_model: plan
+  reference: update_litellm_virtual_key_models_plan
+  name: Update LiteLLM virtual key models
+  tag_ids:
+  - litellm
+  - ai
+  access_level: manager
+  allow_parallel_run: false
+  color: 0
+  line_ids:
+  - reference: update_litellm_virtual_key_models_plan_line_10
+    sequence: 10
+    command_id: update_litellm_virtual_key_models
+    path: false
+    use_sudo: false
+    condition: false
+  - reference: update_litellm_virtual_key_models_plan_line_20
+    sequence: 20
+    command_id: clear_litellm_key_on_jet
+    path: false
+    use_sudo: false
+    condition: false
+  note: |-
+    Replaces the models of the key in 'litellm_key' with 'litellm_key_models', then clears 'litellm_key' on the Jet.
+    If the update fails the plan stops and the key stays on the Jet for a retry - remove it by hand if you give up.
+  on_error_action: e
+  custom_exit_code: 0
 # --------------------------------------------------------------------------
 # Jet template
 # --------------------------------------------------------------------------
@@ -1728,6 +1858,8 @@ records:
     Browser access (https://<jet hostname>/ui, login 'admin' + this gateway's master key) is published through Traefik ONLY for the
     IPs in 'litellm_admin_allowed_ips'; with the variable empty there is no public route.
     Model list: the Jet's config.yaml (Restart to reload). Secrets, env, image and IP allowlist: Rebuild to apply.
+    Virtual keys: 'LiteLLM virtual keys' log; actions 'Create virtual key' and 'Update key models' (input as variable
+    values on the Jet: litellm_key_alias / litellm_key_models / litellm_key_max_budget / litellm_key).
   limit_per_server: 0
   show_in_create_wizard: true
   server_log_ids:
@@ -1740,6 +1872,11 @@ records:
     name: LiteLLM readiness
     log_type: command
     command_id: show_litellm_readiness
+    use_sudo: false
+  - reference: litellm_gateway_log_virtual_keys
+    name: LiteLLM virtual keys
+    log_type: command
+    command_id: list_litellm_virtual_keys
     use_sudo: false
   action_ids:
   - reference: litellm_gateway_prepare
@@ -1840,6 +1977,26 @@ records:
     state_transit_id: destroying
     state_error_id: removed
     plan_id: destroy_litellm_jet
+  - reference: litellm_gateway_create_key
+    name: Create virtual key
+    access_level: manager
+    priority: 20
+    note: Creates a virtual key from 'litellm_key_alias' (required), 'litellm_key_models' and 'litellm_key_max_budget' set on the Jet. The key is in the plan log.
+    state_from_id: running
+    state_transit_id: building
+    state_to_id: running
+    state_error_id: running
+    plan_id: create_litellm_virtual_key_plan
+  - reference: litellm_gateway_update_key_models
+    name: Update key models
+    access_level: manager
+    priority: 21
+    note: Replaces the models of the key in 'litellm_key' with 'litellm_key_models' (full list), then clears 'litellm_key' on the Jet.
+    state_from_id: running
+    state_transit_id: building
+    state_to_id: running
+    state_error_id: running
+    plan_id: update_litellm_virtual_key_models_plan
   template_requires_ids:
   - reference: false
     template_required_id: docker
