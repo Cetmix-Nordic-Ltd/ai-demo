@@ -49,6 +49,13 @@ LiteLLM-gateway ──(Docker-verkko "tower", http://<ollama>:11434)──► Ol
 3. *If Record Exists*: **Skip record**.
 4. **Import**.
 
+**Päivitys** (Toweriin, johon template on jo tuotu): *Skip record* luo vain uudet tietueet (komennot, lennot,
+muuttujat), mutta ei muuta olemassa olevia. Uudet toiminnot ja lokit jet-templateen sekä muutokset
+olemassa oleviin komentoihin tulevat vain, jos tuot tiedoston tilassa **Update existing record**. Se kuitenkin
+kirjoittaa tiedoston arvot kaikkien täsmäävien tietueiden päälle, myös käsin tehtyjen muutosten. Jos olet
+muokannut templatea Towerissa, tuo *Skip record* -tilassa ja lisää uudet toiminnot ja lokit jet-templateen käsin.
+Lokinäkymät kopioituvat jetille sen luonnissa, joten olemassa olevalle jetille uusi lokinäkymä lisätään käsin.
+
 ## 3. Salaisuudet
 
 Kohdassa **Cetmix Tower > Settings > Keys and Secrets** aseta arvot seuraaville salaisuuksille.
@@ -172,8 +179,7 @@ Tunnetut rajoitukset:
 
 **Towerista (ei vaadi hallintanäkymää):**
 
-1. Avaa gateway-jet ja valitse **Run Command** > **Create LiteLLM virtual key**.
-2. Anna velhossa ajokohtaiset arvot:
+1. Avaa gateway-jet (tila *Running*) ja lisää sille *Configuration*-välilehdellä muuttujien arvot:
 
    | Muuttuja | Esimerkki | Pakollinen |
    |---|---|---|
@@ -181,7 +187,30 @@ Tunnetut rajoitukset:
    | `litellm_key_models` | `claude-sonnet,claude-haiku` | ei (tyhjä = kaikki mallit) |
    | `litellm_key_max_budget` | `50` | ei (USD / 30 päivää, tyhjä = ei rajaa) |
 
-3. Aja komento. Tuloste on JSONia, ja uusi avain (`sk-…`) on kentässä `"key"`.
+2. Aja jetin toiminto **Create virtual key**. Ajon lokissa on JSON, ja uusi avain (`sk-…`) on kentässä `"key"`.
+3. Poista arvot jetiltä tai jätä ne seuraavaa kertaa varten. Niissä ei ole salaisuuksia.
+
+Arvot annetaan jetille, koska **Run Command** -velho ei tarjoa ajokohtaisia arvoja (*Configuration Values*),
+kun komento ajetaan jetille. Velho näyttää ne vain, kun komento ajetaan yhdelle palvelimelle ilman jettiä.
+
+**Avainten listaus:** lokinäkymä **LiteLLM virtual keys** näyttää gatewayn avaimet (enintään 100): nimen
+(`key_alias`), lyhennetyn avaimen (`key_name`, esim. `sk-...abcd`), sallitut mallit (`models`, tyhjä = kaikki)
+ja kulutuksen. Täysiä avaimia se ei näytä.
+
+**Mallien vaihto olemassa olevalle avaimelle** (avain pysyy samana, Odoota ei tarvitse muuttaa):
+
+1. Katso nykyiset mallit lokista **LiteLLM virtual keys**.
+2. Lisää gateway-jetille arvot `litellm_key` = avain (`sk-…`) ja `litellm_key_models` = **koko uusi lista**,
+   esim. `claude-sonnet,local-qwen3-4b`. Lista korvaa vanhan.
+3. Aja jetin toiminto **Update key models**. Onnistunut ajo tyhjentää `litellm_key`:n jetiltä. Jos ajo
+   epäonnistuu, avain jää jetille uutta yritystä varten: poista se käsin, jos luovut muutoksesta.
+4. Tarkista tulos lokista **LiteLLM virtual keys**.
+
+Uuden mallin on oltava gatewayn `config.yaml`:ssa ennen kuin se annetaan avaimelle.
+
+Jos jetiltä puuttuvat nämä toiminnot tai jetille ei voi valita muuttujaa (`litellm_key` tai `litellm_key_*`),
+Tower on tuotu vanhemmasta templatesta: ks. luku 2, *Päivitys*. Jetille voi valita vain muuttujia, joita
+jet-templaten toiminnot, lokit tai arvot käyttävät (kenttä **Allowed Variables**).
 
 Komento kutsuu gatewayn API:a Docker-verkon sisältä gatewayn master-avaimella, joka pysyy Towerin salaisuutena.
 **Uusi avain jää kuitenkin selväkielisenä Towerin komentolokiin**, ja sen näkevät kaikki, jotka saavat lukea
@@ -262,6 +291,7 @@ kuin Clauden, joten Odoon puolella tarvitaan vain toinen AI Connection.
 ### 11.1 Mitoitus
 
 Tavallinen palvelin ilman näytönohjainta riittää pienille malleille, mutta vastaukset ovat hitaita.
+NVIDIA-näytönohjaimella vastaukset nopeutuvat moninkertaisesti, ks. 11.1.2.
 
 Ollaman muistinkäyttö koostuu kolmesta osasta:
 
@@ -309,6 +339,33 @@ Huomioitavaa:
 - Templatessa on valmiiksi `OLLAMA_NUM_PARALLEL=1`. Jokainen rinnakkainen pyyntö kasvattaisi kontekstin ja
   KV-cachen moninkertaiseksi.
 
+### 11.1.2 Näytönohjain (NVIDIA)
+
+Näytönohjaimella mallin painot ja KV-cache ovat näytönohjaimen muistissa (VRAM). Suurin hyöty on kehotteen
+lukemisessa, joka suorittimella vie suurimman osan vastausajasta.
+
+**Muisti:** mallin ja KV-cachen on mahduttava näytönohjaimen muistiin (luvut taulukosta 11.1). Esim. 12 GB:n
+kortille mahtuu `qwen3:8b` 16k-kontekstilla. Jos malli ei mahdu kokonaan, Ollama jakaa sen näytönohjaimen ja
+suorittimen kesken, ja nopeus putoaa lähelle pelkän suorittimen nopeutta. **Ollama loaded models** -lokin
+*PROCESSOR*-sarake näyttää jaon; tavoite on `100% GPU`.
+
+**Valmistelu palvelimella** (kerran, ennen kuin `ollama_gpus` asetetaan):
+
+1. Virtuaalikoneessa: näytönohjain välitetään koneelle (esim. Proxmoxissa PCI passthrough: VT-d BIOSissa,
+   `intel_iommu=on` isännän käynnistysparametreihin, kortti VM:lle). Passthrough-VM varaa kaiken muistinsa
+   isännältä kiinteästi, joten isännän muistin on riitettävä.
+2. NVIDIA-ajuri palvelimelle. Tarkista **NVIDIA GPU** -lokista (`nvidia-smi`), että kortti näkyy.
+3. [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+   ja sen Docker-määritys (`nvidia-ctk runtime configure --runtime=docker`, sitten Dockerin uudelleenkäynnistys).
+
+**Käyttöönotto:** aseta jetille `ollama_gpus` = `all` ja tee **Stop → Rebuild → Start**. Ladattuja malleja ei
+tarvitse ladata uudelleen. Jos Container Toolkit puuttuu, *Create Ollama container* epäonnistuu
+virheeseen *could not select device driver*.
+
+Kun malli on näytönohjaimella, `ollama_cpus` ja `ollama_memory_limit` vaikuttavat paljon vähemmän:
+Ollama tarvitsee keskusmuistia lähinnä mallin lataamiseen. Mittaa todellinen käyttö (`docker stats`)
+ennen kuin pienennät rajaa.
+
 ### 11.2 Ollama-jetin luonti
 
 1. Tuo `jet_template_ollama.yaml` kuten luvussa 2 (*Skip record*). Tiedosto on itsenäinen: siinä on mukana
@@ -319,8 +376,9 @@ Huomioitavaa:
    | Muuttuja | Oletus | Selitys |
    |---|---|---|
    | `ollama_models` | `qwen3:4b` | Ladattavat mallit pilkulla erotettuina |
-   | `ollama_memory_limit` | (tyhjä) | Esim. `6g` (qwen3:4b) tai `9g` (qwen3:8b), ks. 11.1. **Suositeltava**, ettei malli vie muistia Odoolta ja Postgresilta. |
+   | `ollama_memory_limit` | (tyhjä) | Esim. `6g` (qwen3:4b) tai `9g` (qwen3:8b), ks. 11.1. Yksikkö (`g`/`m`) on pakollinen. **Suositeltava**, ettei malli vie muistia Odoolta ja Postgresilta. |
    | `ollama_cpus` | (tyhjä) | Esim. `6` 8-ytimisellä palvelimella. Jätä Odoolle ja Postgresille vähintään 1–2 ydintä. |
+   | `ollama_gpus` | (tyhjä) | NVIDIA-näytönohjain: `all`, ks. 11.1.2. Tyhjä = vain suoritin. |
    | `ollama_context_length` | `16384` | Kontekstin pituus. Botin kehote ylittää helposti 8k, ja Ollama pudottaa ylimenevän alun pois huomaamatta. |
    | `ollama_keep_alive` | `1h` | Kuinka kauan malli pysyy muistissa viimeisen pyynnön jälkeen |
    | `ollama_image` | `ollama/ollama:latest` | Lukitse testattuun versioon tuotannossa |
@@ -329,8 +387,9 @@ Huomioitavaa:
 5. Prepare-ajon lokissa ja jetin muuttujassa `ollama_internal_url` on osoite, esim. `http://ollama-1:11434`.
 
 Ollamassa ei ole tunnistautumista, joten jet ei julkaise porttia eikä Traefik-reittiä. Siihen pääsee vain
-`tower`-verkon konteista. Lokinäkymät: **Ollama logs**, **Ollama models** (ladatut mallit) ja
-**Ollama loaded models** (muistissa olevat mallit ja niiden muistinkäyttö).
+`tower`-verkon konteista. Lokinäkymät: **Ollama logs**, **Ollama models** (ladatut mallit),
+**Ollama loaded models** (muistissa olevat mallit, niiden muistinkäyttö ja suoritin/näytönohjain-jako) ja
+**NVIDIA GPU** (`nvidia-smi`).
 
 Uuden mallin lisäys: lisää tagi `ollama_models`-muuttujaan ja aja **Pull models** (jet käynnissä).
 
@@ -359,8 +418,8 @@ Sen päivittämiseksi tuo tiedosto *Update existing record* -tilassa tai kopioi 
 
 ### 11.4 Odoo
 
-- Jos Odoon avain on rajattu malleihin (`litellm_key_models`), luo uusi avain, jossa on myös `local-qwen3-4b`,
-  tai lisää malli avaimelle hallintanäkymässä.
+- Jos Odoon avain on rajattu malleihin, lisää sille `local-qwen3-4b` gateway-jetin toiminnolla
+  **Update key models** (luku 7.2) tai hallintanäkymässä.
 - Luo toinen AI Connection: sama Url ja avain, **Model** `local-qwen3-4b`. Temperature-kenttä toimii
   paikallisilla malleilla.
 - Discuss-botin asetukset paikalliselle mallille: ks. moduulin [`ai_connection_discuss_bot` README](../ai_connection_discuss_bot/README.md), kohta
@@ -375,4 +434,6 @@ Sen päivittämiseksi tuo tiedosto *Update existing record* -tilassa tai kopioi 
 | Ensimmäinen vastaus kestää kauan, seuraavat nopeammin | Malli ladataan muistiin. `ollama_keep_alive` pitää sen muistissa. |
 | Ollama ei lataa mallia (*out of memory*) | `ollama_memory_limit` on liian pieni mallille ja kontekstille. Pienennä mallia tai `ollama_context_length`:ia. |
 | Botti vastaa *Sorry, I could not answer…* ja kyselyn virhe on *Processing was interrupted* | Odoon cron katkaisi vastaamisen kolmesti. Nosta Odoo-jetin `limit_time_real_cron`-arvoa (esim. 900). |
+| *Create Ollama container*: *could not select device driver "" with capabilities: [[gpu]]* | `ollama_gpus` on asetettu, mutta NVIDIA Container Toolkit puuttuu tai sitä ei ole määritetty Dockerille (11.1.2) |
+| Näytönohjain käytössä, mutta vastaukset yhä hitaita | Malli ei mahdu näytönohjaimen muistiin: **Ollama loaded models** näyttää esim. `40%/60% CPU/GPU`. Pienennä mallia tai kontekstia. |
 | Botti "unohtaa" ohjeet tai alun keskustelusta | Konteksti on liian lyhyt: nosta `ollama_context_length`-arvoa (Rebuild) |
