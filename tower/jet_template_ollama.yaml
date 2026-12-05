@@ -1,6 +1,7 @@
 # Ollama Jet Template for Cetmix Tower.
-# Runs open-source language models locally (CPU is enough for small models) so
-# that the LiteLLM Gateway can offer them to Odoo next to Claude.
+# Runs open-source language models locally (CPU is enough for small models, an
+# optional NVIDIA GPU makes them fast) so that the LiteLLM Gateway can offer them
+# to Odoo next to Claude.
 cetmix_tower_yaml_version: 1
 manifest:
   name: Ollama (Docker)
@@ -18,6 +19,14 @@ manifest:
     Models are stored in the Docker volume '<jet reference>_models', which
     Remove keeps and Destroy deletes. Build downloads the models listed in
     'ollama_models'; the 'Pull models' action downloads newly added ones.
+
+    GPU (optional): set 'ollama_gpus' (e.g. all) to give the container an
+    NVIDIA GPU with docker --gpus. The server needs the NVIDIA driver and the
+    NVIDIA Container Toolkit installed and configured for Docker first; check
+    with the 'NVIDIA GPU' log. The model and its KV cache must fit in the GPU
+    memory - the 'Ollama loaded models' log shows the CPU/GPU split (100% GPU
+    is the goal). With the model on the GPU, 'ollama_cpus' and the RAM figures
+    below matter much less. Empty 'ollama_gpus' = CPU only.
 
     Sizing (CPU only, Ollama's default quantization, 16384-token context):
     qwen3:4b weights 2.5 GB + KV cache 2.25 GiB (f16, 144 KiB per token) +
@@ -337,8 +346,8 @@ records:
   access_level: manager
   variable_type: s
   applied_expression: false
-  validation_pattern: ^[0-9]+[kmg]?$
-  validation_message: A docker --memory value such as 8g or 6144m.
+  validation_pattern: ^[0-9]+[kmgKMG]$
+  validation_message: A docker --memory value with a unit, such as 6g or 6144m. A bare number would be bytes.
   note: docker --memory of the Ollama container, e.g. 8g. Keeps a large model from starving Odoo and Postgres of RAM; Ollama fails to load a model that does not fit. Empty = no limit. Applied by Rebuild.
 - cetmix_tower_model: variable
   reference: ollama_cpus
@@ -352,6 +361,21 @@ records:
   validation_pattern: ^[0-9]+(\.[0-9]+)?$
   validation_message: A number of CPUs, e.g. 4 or 3.5
   note: docker --cpus of the Ollama container. Leave at least one or two cores for Odoo and Postgres - an answer keeps every allowed core busy. Empty = all cores. Applied by Rebuild.
+- cetmix_tower_model: variable
+  reference: ollama_gpus
+  name: Ollama GPUs
+  tag_ids:
+  - ollama
+  - docker
+  access_level: manager
+  variable_type: s
+  applied_expression: false
+  validation_pattern: ^(all|[0-9]+|device=[0-9]+)$
+  validation_message: A docker --gpus value - all, a number of GPUs (e.g. 1) or one GPU index (e.g. device=0).
+  note: |-
+    docker --gpus of the Ollama container: all, a number of GPUs, or device=<index> for one GPU. Empty = CPU only.
+    Needs the NVIDIA driver and the NVIDIA Container Toolkit on the server (check the 'NVIDIA GPU' log first);
+    without them the container cannot be created. Applied by Rebuild.
 - cetmix_tower_model: variable
   reference: ollama_extra_env
   name: Ollama Extra Env
@@ -441,6 +465,9 @@ records:
     {% if ollama_cpus %}
       --cpus {{ ollama_cpus }} \
     {% endif %}
+    {% if ollama_gpus %}
+      --gpus {{ ollama_gpus }} \
+    {% endif %}
     {% if ollama_extra_env %}
     {% for kv in ollama_extra_env.splitlines() %}
     {% if kv.strip() %}
@@ -454,7 +481,7 @@ records:
     docker create for Ollama: joins the Tower network under the 'ollama_internal_host' alias, publishes no host port and no
     Traefik route (Ollama has no authentication), keeps models in the named volume '<jet reference>_models'.
     One request at a time and one model in RAM (OLLAMA_NUM_PARALLEL=1, OLLAMA_MAX_LOADED_MODELS=1) - on CPU parallel
-    requests only share the same cores. Optional --memory / --cpus limits. Creates the container only.
+    requests only share the same cores. Optional --memory / --cpus limits and --gpus (NVIDIA). Creates the container only.
   action: ssh_command
   path: false
   server_status: false
@@ -529,6 +556,24 @@ records:
   code: docker exec {{ tower.jet.reference }} ollama ps
   allow_parallel_run: true
   note: Log view. Models currently in RAM, their memory use, CPU/GPU split and when they will be unloaded. Read-only.
+  action: ssh_command
+  path: false
+  server_status: false
+  no_split_for_sudo: false
+  if_file_exists: skip
+  disconnect_file: false
+  fly_here: false
+  git_file_name: false
+- cetmix_tower_model: command
+  reference: show_nvidia_gpu
+  name: Show NVIDIA GPU
+  tag_ids:
+  - ollama
+  - log
+  access_level: manager
+  code: nvidia-smi
+  allow_parallel_run: true
+  note: Log view. nvidia-smi on the server - driver version, GPU memory in use and the processes on the GPU. 'command not found' means the NVIDIA driver is not installed (CPU-only server). Read-only.
   action: ssh_command
   path: false
   server_status: false
@@ -868,6 +913,7 @@ records:
     LiteLLM Gateway ('litellm_ollama_url', 'litellm_ollama_models', or the gateway's config.yaml) - Odoo uses the
     models through the gateway as 'local-<tag>', e.g. local-qwen3-4b.
     Models: 'ollama_models' (downloaded by Build and 'Pull models'). Limits: 'ollama_memory_limit', 'ollama_cpus'.
+    GPU: 'ollama_gpus' (e.g. all) with the NVIDIA driver and Container Toolkit on the server.
     CPU-only answers are slow (tens of seconds to minutes with tools); see the template description for sizing.
   limit_per_server: 1
   show_in_create_wizard: true
@@ -886,6 +932,11 @@ records:
     name: Ollama loaded models
     log_type: command
     command_id: show_ollama_loaded_models
+    use_sudo: false
+  - reference: ollama_log_nvidia_gpu
+    name: NVIDIA GPU
+    log_type: command
+    command_id: show_nvidia_gpu
     use_sudo: false
   action_ids:
   - reference: ollama_prepare

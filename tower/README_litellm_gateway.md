@@ -262,6 +262,7 @@ kuin Clauden, joten Odoon puolella tarvitaan vain toinen AI Connection.
 ### 11.1 Mitoitus
 
 Tavallinen palvelin ilman näytönohjainta riittää pienille malleille, mutta vastaukset ovat hitaita.
+NVIDIA-näytönohjaimella vastaukset nopeutuvat moninkertaisesti, ks. 11.1.2.
 
 Ollaman muistinkäyttö koostuu kolmesta osasta:
 
@@ -309,6 +310,33 @@ Huomioitavaa:
 - Templatessa on valmiiksi `OLLAMA_NUM_PARALLEL=1`. Jokainen rinnakkainen pyyntö kasvattaisi kontekstin ja
   KV-cachen moninkertaiseksi.
 
+### 11.1.2 Näytönohjain (NVIDIA)
+
+Näytönohjaimella mallin painot ja KV-cache ovat näytönohjaimen muistissa (VRAM). Suurin hyöty on kehotteen
+lukemisessa, joka suorittimella vie suurimman osan vastausajasta.
+
+**Muisti:** mallin ja KV-cachen on mahduttava näytönohjaimen muistiin (luvut taulukosta 11.1). Esim. 12 GB:n
+kortille mahtuu `qwen3:8b` 16k-kontekstilla. Jos malli ei mahdu kokonaan, Ollama jakaa sen näytönohjaimen ja
+suorittimen kesken, ja nopeus putoaa lähelle pelkän suorittimen nopeutta. **Ollama loaded models** -lokin
+*PROCESSOR*-sarake näyttää jaon; tavoite on `100% GPU`.
+
+**Valmistelu palvelimella** (kerran, ennen kuin `ollama_gpus` asetetaan):
+
+1. Virtuaalikoneessa: näytönohjain välitetään koneelle (esim. Proxmoxissa PCI passthrough: VT-d BIOSissa,
+   `intel_iommu=on` isännän käynnistysparametreihin, kortti VM:lle). Passthrough-VM varaa kaiken muistinsa
+   isännältä kiinteästi, joten isännän muistin on riitettävä.
+2. NVIDIA-ajuri palvelimelle. Tarkista **NVIDIA GPU** -lokista (`nvidia-smi`), että kortti näkyy.
+3. [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+   ja sen Docker-määritys (`nvidia-ctk runtime configure --runtime=docker`, sitten Dockerin uudelleenkäynnistys).
+
+**Käyttöönotto:** aseta jetille `ollama_gpus` = `all` ja tee **Stop → Rebuild → Start**. Ladattuja malleja ei
+tarvitse ladata uudelleen. Jos Container Toolkit puuttuu, *Create Ollama container* epäonnistuu
+virheeseen *could not select device driver*.
+
+Kun malli on näytönohjaimella, `ollama_cpus` ja `ollama_memory_limit` vaikuttavat paljon vähemmän:
+Ollama tarvitsee keskusmuistia lähinnä mallin lataamiseen. Mittaa todellinen käyttö (`docker stats`)
+ennen kuin pienennät rajaa.
+
 ### 11.2 Ollama-jetin luonti
 
 1. Tuo `jet_template_ollama.yaml` kuten luvussa 2 (*Skip record*). Tiedosto on itsenäinen: siinä on mukana
@@ -319,8 +347,9 @@ Huomioitavaa:
    | Muuttuja | Oletus | Selitys |
    |---|---|---|
    | `ollama_models` | `qwen3:4b` | Ladattavat mallit pilkulla erotettuina |
-   | `ollama_memory_limit` | (tyhjä) | Esim. `6g` (qwen3:4b) tai `9g` (qwen3:8b), ks. 11.1. **Suositeltava**, ettei malli vie muistia Odoolta ja Postgresilta. |
+   | `ollama_memory_limit` | (tyhjä) | Esim. `6g` (qwen3:4b) tai `9g` (qwen3:8b), ks. 11.1. Yksikkö (`g`/`m`) on pakollinen. **Suositeltava**, ettei malli vie muistia Odoolta ja Postgresilta. |
    | `ollama_cpus` | (tyhjä) | Esim. `6` 8-ytimisellä palvelimella. Jätä Odoolle ja Postgresille vähintään 1–2 ydintä. |
+   | `ollama_gpus` | (tyhjä) | NVIDIA-näytönohjain: `all`, ks. 11.1.2. Tyhjä = vain suoritin. |
    | `ollama_context_length` | `16384` | Kontekstin pituus. Botin kehote ylittää helposti 8k, ja Ollama pudottaa ylimenevän alun pois huomaamatta. |
    | `ollama_keep_alive` | `1h` | Kuinka kauan malli pysyy muistissa viimeisen pyynnön jälkeen |
    | `ollama_image` | `ollama/ollama:latest` | Lukitse testattuun versioon tuotannossa |
@@ -329,8 +358,9 @@ Huomioitavaa:
 5. Prepare-ajon lokissa ja jetin muuttujassa `ollama_internal_url` on osoite, esim. `http://ollama-1:11434`.
 
 Ollamassa ei ole tunnistautumista, joten jet ei julkaise porttia eikä Traefik-reittiä. Siihen pääsee vain
-`tower`-verkon konteista. Lokinäkymät: **Ollama logs**, **Ollama models** (ladatut mallit) ja
-**Ollama loaded models** (muistissa olevat mallit ja niiden muistinkäyttö).
+`tower`-verkon konteista. Lokinäkymät: **Ollama logs**, **Ollama models** (ladatut mallit),
+**Ollama loaded models** (muistissa olevat mallit, niiden muistinkäyttö ja suoritin/näytönohjain-jako) ja
+**NVIDIA GPU** (`nvidia-smi`).
 
 Uuden mallin lisäys: lisää tagi `ollama_models`-muuttujaan ja aja **Pull models** (jet käynnissä).
 
@@ -375,4 +405,6 @@ Sen päivittämiseksi tuo tiedosto *Update existing record* -tilassa tai kopioi 
 | Ensimmäinen vastaus kestää kauan, seuraavat nopeammin | Malli ladataan muistiin. `ollama_keep_alive` pitää sen muistissa. |
 | Ollama ei lataa mallia (*out of memory*) | `ollama_memory_limit` on liian pieni mallille ja kontekstille. Pienennä mallia tai `ollama_context_length`:ia. |
 | Botti vastaa *Sorry, I could not answer…* ja kyselyn virhe on *Processing was interrupted* | Odoon cron katkaisi vastaamisen kolmesti. Nosta Odoo-jetin `limit_time_real_cron`-arvoa (esim. 900). |
+| *Create Ollama container*: *could not select device driver "" with capabilities: [[gpu]]* | `ollama_gpus` on asetettu, mutta NVIDIA Container Toolkit puuttuu tai sitä ei ole määritetty Dockerille (11.1.2) |
+| Näytönohjain käytössä, mutta vastaukset yhä hitaita | Malli ei mahdu näytönohjaimen muistiin: **Ollama loaded models** näyttää esim. `40%/60% CPU/GPU`. Pienennä mallia tai kontekstia. |
 | Botti "unohtaa" ohjeet tai alun keskustelusta | Konteksti on liian lyhyt: nosta `ollama_context_length`-arvoa (Rebuild) |
