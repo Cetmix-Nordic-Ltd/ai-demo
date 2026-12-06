@@ -3,13 +3,15 @@
 Tällä Jet Templatella (`litellm_gateway`) Odoo 18 saadaan käyttämään Anthropicin Claude-malleja OCA:n
 [`ai_connection_openai`](https://github.com/OCA/ai/tree/18.0/ai_connection_openai)-moduulin kautta.
 LiteLLM on välityspalvelin, joka tarjoaa Claude-mallit OpenAI-yhteensopivan rajapinnan takana, jota moduuli
-osaa käyttää.
+osaa käyttää. Saman gatewayn kautta voi tarjota myös paikallisia malleja (Ollama, luku 11) ja Hetznerin
+Inference API:n malleja (luku 12).
 
 Template-tiedosto: [`jet_template_litellm_gateway.yaml`](jet_template_litellm_gateway.yaml)
 
-> **Tila:** gateway-template on käytössä testipalvelimella. Ollama-template (luku 11) ja paikallisten mallien
-> lisäys `config.yaml`:iin ovat uusia, eikä niitä ole vielä ajettu Towerissa. Rakenne on tarkistettu skriptillä,
-> ja `config.yaml` on renderöity esimerkkiarvoilla. Sama koskee Hetznerin malleja (luku 12).
+> **Tila (12/2026):** gateway-template ja Ollama-template (luku 11, suorittimella) ovat käytössä
+> testipalvelimella, ja Odoo on vastannut paikallisella `qwen3:8b`-mallilla. Seuraavia ei ole vielä ajettu
+> Towerissa: jet-toiminnot *Create virtual key* ja *Update key models* (7.2), näytönohjain (11.1.2) ja Hetznerin
+> mallit (luku 12). Niiden rakenne on tarkistettu skriptillä, ja `config.yaml` on renderöity esimerkkiarvoilla.
 
 ## Arkkitehtuuri lyhyesti
 
@@ -43,6 +45,7 @@ LiteLLM-gateway ──(HTTPS)──► Hetzner Inference API (avoimet mallit EU:
 - Muuttujalla `jet_root` on globaali arvo, joka on **jetkohtainen hakemisto**, esim.
   `/opt/tower/jets/{{ tower.jet.reference }}`. Destroy poistaa tämän hakemiston, joten tarkista arvo.
 - Anthropic API -avain ([console.anthropic.com](https://console.anthropic.com)).
+- Valinnaisesti Hetznerin Inference API -token (luku 12) tai Ollama-jet samalla palvelimella (luku 11).
 
 ## 2. Templaten tuonti
 
@@ -248,6 +251,9 @@ Mallit:
 **Temperature-kentällä ei ole vaikutusta.** Claude 5.5 -mallit eivät hyväksy `temperature`-parametria, joten
 gateway poistaa sen pyynnöistä.
 
+Paikalliset mallit (`local-…`) ja Hetznerin mallit (`hetzner-…`) lisätään samalla tavalla omina AI
+Connectioneinaan, ks. 11.4 ja 12.2.
+
 ## 8. Ylläpito
 
 | Tehtävä | Miten | Toiminto |
@@ -255,6 +261,7 @@ gateway poistaa sen pyynnöistä.
 | Mallilistan muutos | Muokkaa jetin `config.yaml`-tiedostoa Towerissa ja lähetä se palvelimelle | **Restart** |
 | Salaisuuden, imagen, IP-rajauksen tai `litellm_extra_env`:n muutos | Muuta arvo | **Stop → Rebuild → Start** |
 | LiteLLM-version päivitys | Muuta `litellm_image` | **Stop → Rebuild → Start** |
+| Hetznerin mallien käyttöönotto valmiissa gatewayssa | Ks. 12.2 | `config.yaml` + **Stop → Rebuild → Start** |
 | Kontin poisto, tietojen säilytys | — | **Stop → Remove**. Tietokanta, avaimet ja kulut säilyvät. **Build** palauttaa gatewayn. |
 | Lopullinen poisto | — | **Remove → Destroy**. Poistaa tietokannan, roolin, tiedostot ja hakemiston, sekä Cloudflare-DNS-tietueen, jos `dns_provider` on `cloudflare`. Muun DNS-palvelimen tietue poistetaan käsin. Postgres-jetin on oltava käynnissä. |
 
@@ -285,6 +292,8 @@ Huomioitavaa:
 - Jaetussa gatewayssa kaikkien asiakkaiden kulu- ja pyyntölokit ovat samassa tietokannassa. LiteLLM ei
   oletuksena tallenna kehotteiden sisältöä. Jos sopimus vaatii erillisyyttä, tee asiakkaalle oma gateway.
 - Kaikki palvelimen Odoo-jetit pääsevät `tower`-verkossa gatewayhin. Pääsy suojataan avaimilla, ei verkolla.
+- Hetznerin malleja käytettäessä data kulkee myös Hetznerille (EU, ei tallennusta Hetznerin ilmoituksen mukaan).
+  Hetzner on silloin alihankkija samalla tavalla kuin Anthropic. Paikallinen malli (luku 11) ei lähetä dataa ulos.
 
 ## 11. Paikallinen avoimen lähdekoodin malli (Ollama)
 
@@ -427,8 +436,12 @@ Sen päivittämiseksi tuo tiedosto *Update existing record* -tilassa tai kopioi 
   **Update key models** (luku 7.2) tai hallintanäkymässä.
 - Luo toinen AI Connection: sama Url ja avain, **Model** `local-qwen3-4b`. Temperature-kenttä toimii
   paikallisilla malleilla.
-- Discuss-botin asetukset paikalliselle mallille: ks. moduulin [`ai_connection_discuss_bot` README](../ai_connection_discuss_bot/README.md), kohta
-  *Paikallinen malli* (erillinen bottikäyttäjä, liitteet tekstinä, cron-aikakatkaisu).
+- Discuss-botti paikallisella mallilla, ks. moduulin
+  [`ai_connection_discuss_bot` README](../ai_connection_discuss_bot/README.rst):
+  - oma bottikäyttäjä paikalliselle connectionille (*Configure*: jokainen käyttäjä, jolla on
+    *AI Bot Connection*, toimii bottina)
+  - *AI Bot Attachments* = *Send extracted text only*, koska malli ei lue kuvia eikä PDF-tiedostoja
+  - Odoo-jetin `limit_time_real_cron` esim. 900, koska vastaus voi kestää minuutteja (*Installation*)
 
 ### 11.5 Vianetsintä
 
@@ -481,9 +494,13 @@ Build antaa tokenin kontille.
 
 **Olemassa oleva gateway:**
 
-1. Aseta `litellm_hetzner_models` (ja tarvittaessa `litellm_hetzner_key_secret`) gateway-jetille.
-   Ilman sitä Rebuild ei anna tokenia kontille.
-2. Lisää mallit jetin `config.yaml`-tiedostoon **Files**-välilehdellä, `model_list`:n loppuun ennen riviä
+1. Jos template on jo tuotu Toweriin, tuo uusi versio tilassa **Update existing record** (luku 2, *Päivitys*).
+   *Skip record* ei riitä: se ei päivitä kontin luontikomentoa, Build-lentoa eikä jet-templatea, joten jetille
+   ei voi valita Hetzner-muuttujia (*Allowed Variables*) eikä Rebuild anna tokenia kontille.
+2. Aseta gateway-jetille `litellm_hetzner_models`. `litellm_hetzner_key_secret` tulee jet-templaten oletuksesta
+   (`hetzner_inference_token`); aseta se jetille vain, jos käytät asiakaskohtaista tokenia. Ilman
+   `litellm_hetzner_models`-arvoa Rebuild ei anna tokenia kontille.
+3. Lisää mallit jetin `config.yaml`-tiedostoon **Files**-välilehdellä, `model_list`:n loppuun ennen riviä
    `litellm_settings:`:
 
    ```yaml
@@ -499,10 +516,12 @@ Build antaa tokenin kontille.
    ```
 
    `extra_body`-osan voi jättää pois, jolloin käytetään Hetznerin oletusta `max`. Lähetä tiedosto palvelimelle.
-3. **Stop → Rebuild → Start** (token on ympäristömuuttuja, joten pelkkä Restart ei riitä).
-4. Lisää malli Odoon avaimelle toiminnolla **Update key models** (luku 7.2), jos avain on rajattu malleihin.
+4. **Stop → Rebuild → Start** (token on ympäristömuuttuja, joten pelkkä Restart ei riitä).
+5. Lisää malli Odoon avaimelle toiminnolla **Update key models** (luku 7.2), jos avain on rajattu malleihin.
 
-Odoossa: uusi AI Connection, sama Url ja avain, **Model** esim. `hetzner-glm-5-3-flash`.
+Odoossa: uusi AI Connection, sama Url ja avain, **Model** esim. `hetzner-glm-5-3-flash`. Discuss-botille
+*AI Bot Attachments* = *Send extracted text only*: Hetznerin dokumentaatio mainitsee vain kuvat (base64),
+ei PDF-tiedostoja, eikä GLM 5.3 lue kuviakaan.
 
 ### 12.3 Mallin valinta
 
