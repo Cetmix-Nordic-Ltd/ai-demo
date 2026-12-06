@@ -33,6 +33,7 @@ manifest:
     - litellm_master_key    default proxy admin key / UI password, must start with 'sk-'
     - litellm_salt_key      encrypts stored credentials; never change it later
     - litellm_db_password   password of the LiteLLM Postgres role
+    - hetzner_inference_token  Hetzner Inference API token (only if Hetzner models are used)
 
     Customer-specific Anthropic key: create another Secret whose reference starts
     with 'anthropic_api_key_' (e.g. anthropic_api_key_acme), set its value, and set
@@ -47,6 +48,13 @@ manifest:
     Local models: with an Ollama Jet (jet_template_ollama.yaml) on the server, set
     'litellm_ollama_url' and 'litellm_ollama_models' on the gateway Jet before
     Prepare, or add the entries to an existing gateway's config.yaml file record.
+
+    Hetzner Inference API (EU-hosted open models such as GLM 5.3, optional): fill in
+    the Secret 'hetzner_inference_token' (or a 'hetzner_inference_token_<x>' Secret
+    named in 'litellm_hetzner_key_secret'), set 'litellm_hetzner_models' (e.g.
+    zai-org/GLM-5.3-Flash) and optionally 'litellm_hetzner_reasoning_effort' on the
+    gateway Jet before Prepare + Build. An existing gateway needs Rebuild for the
+    token and its config.yaml file record edited for the model entries.
 
     Virtual keys (running gateway Jet): the 'LiteLLM virtual keys' log lists the
     keys with their models; the Jet actions 'Create virtual key' and 'Update key
@@ -68,6 +76,11 @@ records:
   name: Anthropic API Key
   key_type: s
   note: Default Anthropic API key of the LiteLLM gateways (ANTHROPIC_API_KEY), used by every gateway Jet whose 'litellm_anthropic_key_secret' is left at 'anthropic_api_key'. Set the value manually after import.
+- cetmix_tower_model: key
+  reference: hetzner_inference_token
+  name: Hetzner Inference Token
+  key_type: s
+  note: Default Hetzner Inference API token (HETZNER_INFERENCE_TOKEN) of the gateway Jets that set 'litellm_hetzner_models' and leave 'litellm_hetzner_key_secret' at 'hetzner_inference_token'. Created in Hetzner Console > Inference > Create Inference Token; each token has its own monthly consumption cap (default 10 EUR). Leave empty when Hetzner models are not used.
 - cetmix_tower_model: key
   reference: litellm_master_key
   name: LiteLLM Master Key
@@ -864,6 +877,54 @@ records:
     name 'local-<tag with : and / replaced by ->', e.g. qwen3:4b -> local-qwen3-4b, which goes into the Odoo AI
     Connection 'Model' field. Applied when Prepare writes config.yaml.
 - cetmix_tower_model: variable
+  reference: litellm_hetzner_key_secret
+  name: LiteLLM Hetzner Token Secret
+  tag_ids:
+  - litellm
+  - ai
+  access_level: manager
+  variable_type: s
+  applied_expression: false
+  validation_pattern: ^hetzner_inference_token(_[a-z0-9_]+)?$
+  validation_message: Reference of a Secret named hetzner_inference_token or hetzner_inference_token_<something> (lowercase letters, digits, underscores).
+  note: |-
+    Reference of the Secret whose value becomes HETZNER_INFERENCE_TOKEN in this gateway. Template default
+    'hetzner_inference_token'. For a customer's own Hetzner project or spending cap create a Secret such as
+    'hetzner_inference_token_acme' and set this variable on that customer's Jet. Used only when 'litellm_hetzner_models'
+    is set. Applied by Build/Rebuild; Build fails if the Secret is missing or empty.
+- cetmix_tower_model: variable
+  reference: litellm_hetzner_models
+  name: LiteLLM Hetzner Models
+  tag_ids:
+  - litellm
+  - ai
+  access_level: manager
+  variable_type: s
+  applied_expression: false
+  validation_pattern: ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)*$
+  validation_message: Comma separated Hetzner model IDs without spaces, e.g. zai-org/GLM-5.3-Flash,zai-org/GLM-5.3
+  note: |-
+    Hetzner Inference API models offered through this gateway, comma separated model IDs exactly as in the Hetzner docs
+    (case-sensitive), e.g. zai-org/GLM-5.3-Flash,zai-org/GLM-5.3. Each becomes the model name 'hetzner-<part after the
+    slash, lowercase, dots replaced by ->', e.g. zai-org/GLM-5.3-Flash -> hetzner-glm-5-3-flash, which goes into the Odoo
+    AI Connection 'Model' field. Empty = no Hetzner models and no token in the container.
+    Applied when Prepare writes config.yaml (model list) and by Build/Rebuild (token).
+- cetmix_tower_model: variable
+  reference: litellm_hetzner_reasoning_effort
+  name: LiteLLM Hetzner Reasoning Effort
+  tag_ids:
+  - litellm
+  - ai
+  access_level: manager
+  variable_type: s
+  applied_expression: false
+  validation_pattern: ^(low|high|max)$
+  validation_message: One of low, high, max
+  note: |-
+    Reasoning effort sent with every request to the Hetzner models of this gateway (reasoning_effort). GLM 5.3 and
+    GLM 5.3 Flash accept low, high and max; Hetzner's default is max (slowest, most output tokens). Empty = Hetzner's
+    default. Reasoning tokens are billed as output. Applied when Prepare writes config.yaml.
+- cetmix_tower_model: variable
   reference: litellm_db_role_missing
   name: LiteLLM DB Role Missing
   tag_ids:
@@ -928,6 +989,22 @@ records:
           supports_function_calling: true
     {% endfor %}
     {% endif %}
+    {% if litellm_hetzner_models %}
+      # Hetzner Inference API (OpenAI-compatible, EU). Token from the container env.
+    {% for mid in litellm_hetzner_models.split(",") %}
+      - model_name: hetzner-{{ mid.strip().split("/")[-1].lower().replace(".", "-") }}
+        litellm_params:
+          model: openai/{{ mid.strip() }}
+          api_base: https://inference.hetzner.com/v1
+          api_key: os.environ/HETZNER_INFERENCE_TOKEN
+    {% if litellm_hetzner_reasoning_effort %}
+          extra_body:
+            reasoning_effort: {{ litellm_hetzner_reasoning_effort }}
+    {% endif %}
+        model_info:
+          supports_function_calling: true
+    {% endfor %}
+    {% endif %}
 
     litellm_settings:
       drop_params: true
@@ -935,6 +1012,8 @@ records:
   - jet_root
   - litellm_ollama_url
   - litellm_ollama_models
+  - litellm_hetzner_models
+  - litellm_hetzner_reasoning_effort
   file_name: config.yaml
   server_dir: '{{ jet_root }}'
   note: |-
@@ -1058,6 +1137,26 @@ records:
     First Build line. Exits 1 when the Secret named in 'litellm_anthropic_key_secret' does not exist or has no value for
     this server - Tower would otherwise put the literal text 'None' into ANTHROPIC_API_KEY. Prints nothing; the value is
     masked in the log. Works because variables are rendered before secret references are resolved.
+  action: ssh_command
+  path: false
+  server_status: false
+  no_split_for_sudo: false
+  if_file_exists: skip
+  disconnect_file: false
+  fly_here: false
+  git_file_name: false
+- cetmix_tower_model: command
+  reference: check_litellm_hetzner_key
+  name: Check LiteLLM Hetzner token
+  tag_ids:
+  - litellm
+  - ai
+  access_level: manager
+  code: test -n "#!cxtower.secret.{{ litellm_hetzner_key_secret }}!#" -a "#!cxtower.secret.{{ litellm_hetzner_key_secret }}!#" != "None"
+  allow_parallel_run: true
+  note: |-
+    Build line, run only when 'litellm_hetzner_models' is set. Exits 1 when the Secret named in 'litellm_hetzner_key_secret'
+    does not exist, is empty or has no value for this server (Tower would render 'None'). Prints nothing; the value is masked.
   action: ssh_command
   path: false
   server_status: false
@@ -1220,6 +1319,9 @@ records:
       --env 'LITELLM_MASTER_KEY=#!cxtower.secret.{{ litellm_master_key_secret }}!#' \
       --env 'LITELLM_SALT_KEY=#!cxtower.secret.litellm_salt_key!#' \
       --env 'ANTHROPIC_API_KEY=#!cxtower.secret.{{ litellm_anthropic_key_secret }}!#' \
+    {% if litellm_hetzner_models %}
+      --env 'HETZNER_INFERENCE_TOKEN=#!cxtower.secret.{{ litellm_hetzner_key_secret }}!#' \
+    {% endif %}
       --env 'DATABASE_URL=postgresql://{{ litellm_db_user }}:#!cxtower.secret.litellm_db_password!#@{{ shared_postgres_name }}:5432/{{ litellm_db_name }}' \
       --env LITELLM_MODE=PRODUCTION \
     {% if litellm_admin_allowed_ips and tower.jet.hostname %}
@@ -1247,7 +1349,8 @@ records:
     docker create for the gateway: joins the Tower network under the 'litellm_internal_host' alias, publishes no host port,
     mounts config.yaml read-only and passes all secrets as --env (none on disk).
     ANTHROPIC_API_KEY and LITELLM_MASTER_KEY come from the Secrets named in 'litellm_anthropic_key_secret' and
-    'litellm_master_key_secret' (per-Jet overrides of the default keys).
+    'litellm_master_key_secret' (per-Jet overrides of the default keys). HETZNER_INFERENCE_TOKEN is passed only when
+    'litellm_hetzner_models' is set, from the Secret named in 'litellm_hetzner_key_secret'.
     Traefik labels are added only when 'litellm_admin_allowed_ips' is set and the Jet has a URL: one HTTPS router for the Jet
     hostname with an ipAllowList middleware (Traefik v3 syntax) in front of the whole gateway - UI and API alike.
     Creates the container only - Start runs it. Env and image changes need Rebuild, not Restart.
@@ -1518,6 +1621,12 @@ records:
     path: false
     use_sudo: false
     condition: false
+  - reference: build_litellm_jet_line_07
+    sequence: 7
+    command_id: check_litellm_hetzner_key
+    path: false
+    use_sudo: false
+    condition: '{{ litellm_hetzner_models }}'
   - reference: build_litellm_jet_line_10
     sequence: 10
     command_id: check_litellm_db_role
@@ -1829,6 +1938,12 @@ records:
     variable_id: litellm_anthropic_key_secret
     value_char: anthropic_api_key
     required: false
+  - reference: litellm_gateway_value_hetzner_key_secret
+    access_level: manager
+    sequence: 10
+    variable_id: litellm_hetzner_key_secret
+    value_char: hetzner_inference_token
+    required: false
   - reference: litellm_gateway_value_master_key_secret
     access_level: manager
     sequence: 10
@@ -1857,6 +1972,7 @@ records:
     'litellm_internal_url' (http://<litellm_internal_host>:4000).
     Browser access (https://<jet hostname>/ui, login 'admin' + this gateway's master key) is published through Traefik ONLY for the
     IPs in 'litellm_admin_allowed_ips'; with the variable empty there is no public route.
+    Hetzner Inference API models (optional): 'litellm_hetzner_models', token from the Secret in 'litellm_hetzner_key_secret'.
     Model list: the Jet's config.yaml (Restart to reload). Secrets, env, image and IP allowlist: Rebuild to apply.
     Virtual keys: 'LiteLLM virtual keys' log; actions 'Create virtual key' and 'Update key models' (input as variable
     values on the Jet: litellm_key_alias / litellm_key_models / litellm_key_max_budget / litellm_key).

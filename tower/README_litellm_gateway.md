@@ -9,7 +9,7 @@ Template-tiedosto: [`jet_template_litellm_gateway.yaml`](jet_template_litellm_ga
 
 > **Tila:** gateway-template on käytössä testipalvelimella. Ollama-template (luku 11) ja paikallisten mallien
 > lisäys `config.yaml`:iin ovat uusia, eikä niitä ole vielä ajettu Towerissa. Rakenne on tarkistettu skriptillä,
-> ja `config.yaml` on renderöity esimerkkiarvoilla.
+> ja `config.yaml` on renderöity esimerkkiarvoilla. Sama koskee Hetznerin malleja (luku 12).
 
 ## Arkkitehtuuri lyhyesti
 
@@ -21,6 +21,8 @@ Odoo-jet ──(Docker-verkko "tower", http://<gateway>:4000)──► LiteLLM-g
 Selain (vain sallitut IP:t) ──► Traefik (HTTPS) ──► LiteLLM-gateway (/ui ja API)
 
 LiteLLM-gateway ──(Docker-verkko "tower", http://<ollama>:11434)──► Ollama-jet (paikalliset mallit, valinnainen)
+
+LiteLLM-gateway ──(HTTPS)──► Hetzner Inference API (avoimet mallit EU:ssa, valinnainen)
 ```
 
 - Gateway on oma jetinsä. Samalle palvelimelle voi tehdä useita, esimerkiksi yhden asiakasta kohden.
@@ -70,6 +72,7 @@ komennot. Esimerkkiarvo: `openssl rand -hex 32`.
 | `litellm_master_key` | Oletus-pääkäyttäjäavain ja hallintanäkymän salasana | **Pakko alkaa `sk-`**, esim. `sk-` + `openssl rand -hex 32` |
 | `litellm_salt_key` | Salaa gatewayn tietokantaan tallennetut tunnukset | **Älä vaihda koskaan käyttöönoton jälkeen** – tallennetut tunnukset muuttuisivat lukukelvottomiksi |
 | `litellm_db_password` | Gatewayn Postgres-roolin salasana | Asetetaan uudelleen jokaisessa Buildissa |
+| `hetzner_inference_token` | Hetznerin Inference API -token | Vain jos käytetään Hetznerin malleja (luku 12). Muuten jätä tyhjäksi. |
 
 Asiakaskohtaiset avaimet, ks. [kohta 5](#5-asiakaskohtaiset-avaimet).
 
@@ -89,6 +92,7 @@ Asiakaskohtaiset avaimet, ks. [kohta 5](#5-asiakaskohtaiset-avaimet).
 | `litellm_master_key_secret` | `litellm_master_key` | Minkä salaisuuden arvo on gatewayn master-avain |
 | `litellm_image` | `ghcr.io/berriai/litellm:main-stable` | LiteLLM-image. **Kiinnitä tuotannossa tietty versio.** |
 | `litellm_extra_env` | tyhjä | Lisäympäristömuuttujat, yksi `KEY=VALUE` per rivi, esim. `NUM_WORKERS=2`. Ei salaisuuksia. |
+| `litellm_hetzner_models`, `litellm_hetzner_reasoning_effort`, `litellm_hetzner_key_secret` | tyhjä / tyhjä / `hetzner_inference_token` | Hetznerin mallit, ks. [luku 12](#12-hetzner-inference-api) |
 
 Prepare asettaa seuraavat muuttujat automaattisesti jetin nimestä. Ne voi ohittaa asettamalla arvon jetille ennen Preparea.
 
@@ -267,6 +271,7 @@ Huomioitavaa:
 |---|---|
 | Build pysähtyy riville *Check LiteLLM Anthropic key* | `litellm_anthropic_key_secret` osoittaa salaisuuteen, jota ei ole tai jolla ei ole arvoa tälle palvelimelle |
 | Build pysähtyy riville *Check LiteLLM master key* | Kuten yllä, tai master-avain ei ala `sk-` |
+| Build pysähtyy riville *Check LiteLLM Hetzner token* | `litellm_hetzner_models` on asetettu, mutta `litellm_hetzner_key_secret`:n nimeämällä salaisuudella ei ole arvoa |
 | Start pysähtyy riville *Wait for LiteLLM* | Katso **LiteLLM logs**: yleisimmin tietokantayhteys. Tarkista `litellm_db_password` (vain kirjaimia ja numeroita). Toinen mahdollinen syy: Postgres-kontin nimessä on alaviiva, jota LiteLLM:n tietokantakirjasto ei ehkä hyväksy (ei varmistettu). |
 | Hallintanäkymä antaa 403 | IP ei ole listalla, tai Traefik näkee eri IP:n (IPv6, Cloudflare-proxy) |
 | Hallintanäkymä antaa 404 | `litellm_admin_allowed_ips` on tyhjä tai Rebuild on tekemättä |
@@ -437,3 +442,85 @@ Sen päivittämiseksi tuo tiedosto *Update existing record* -tilassa tai kopioi 
 | *Create Ollama container*: *could not select device driver "" with capabilities: [[gpu]]* | `ollama_gpus` on asetettu, mutta NVIDIA Container Toolkit puuttuu tai sitä ei ole määritetty Dockerille (11.1.2) |
 | Näytönohjain käytössä, mutta vastaukset yhä hitaita | Malli ei mahdu näytönohjaimen muistiin: **Ollama loaded models** näyttää esim. `40%/60% CPU/GPU`. Pienennä mallia tai kontekstia. |
 | Botti "unohtaa" ohjeet tai alun keskustelusta | Konteksti on liian lyhyt: nosta `ollama_context_length`-arvoa (Rebuild) |
+
+## 12. Hetzner Inference API
+
+[Hetznerin Inference API](https://docs.hetzner.com/ai/inference-api/overview) tarjoaa avoimia malleja
+(mm. GLM 5.3 ja GLM 5.3 Flash) OpenAI-yhteensopivan rajapinnan kautta. Mallit ajetaan Hetznerin EU-konesaleissa.
+Hetznerin mukaan pyyntöjä ja vastauksia ei tallenneta levylle eikä lokeihin, eikä niitä käytetä mallien
+koulutukseen. Gateway tarjoaa mallit samalla URL:lla ja avaimella kuin Clauden.
+
+> Asiakkaan data lähtee tällöin Hetznerille. Varmista asiakkaalta ennen tuotantokäyttöä, että se sopii
+> (vrt. luku 10).
+
+### 12.1 Token
+
+1. Hetzner Console > projekti > **Inference** > **Create Inference Token**. Tyyppi *Usage-Based*.
+2. Aseta samassa ikkunassa kuukausittainen kulukatto (oletus 10 € alv 0 %). Kun katto täyttyy, API vastaa
+   `429 ResourceExhausted`, ja Odoon botti saa virheen. Kattoa voi muuttaa myöhemmin: token > **Actions** >
+   **Adjust consumption cap**.
+3. Kopioi token (näytetään vain kerran) Towerin salaisuuden `hetzner_inference_token` arvoksi.
+
+Asiakaskohtainen token (oma kulukatto tai oma Hetzner-projekti): tee salaisuus, jonka viite alkaa
+`hetzner_inference_token_` (esim. `hetzner_inference_token_acme`), ja aseta se asiakkaan gateway-jetin
+`litellm_hetzner_key_secret`-muuttujaan.
+
+### 12.2 Mallit gatewayhin
+
+| Muuttuja | Esimerkki | Merkitys |
+|---|---|---|
+| `litellm_hetzner_models` | `zai-org/GLM-5.3-Flash,zai-org/GLM-5.3` | Mallien tunnisteet Hetznerin dokumentaation mukaan, pilkulla erotettuina. Isot ja pienet kirjaimet merkitsevät. Tyhjä = ei Hetznerin malleja, eikä tokenia anneta kontille. |
+| `litellm_hetzner_reasoning_effort` | `low` | Päättelyn määrä: `low`, `high` tai `max`. Tyhjä = Hetznerin oletus `max` (hitain, eniten tokeneita). Päättelytokenit laskutetaan tulosteena. |
+| `litellm_hetzner_key_secret` | `hetzner_inference_token` | Minkä salaisuuden arvo on token |
+
+Gatewayn mallinimi on `hetzner-` + tunnisteen loppuosa pienillä kirjaimilla, pisteet viivoiksi:
+`zai-org/GLM-5.3-Flash` → `hetzner-glm-5-3-flash`, `zai-org/GLM-5.3` → `hetzner-glm-5-3`.
+
+**Uusi gateway:** aseta muuttujat jetille ennen Preparea. Prepare kirjoittaa mallit `config.yaml`:iin ja
+Build antaa tokenin kontille.
+
+**Olemassa oleva gateway:**
+
+1. Aseta `litellm_hetzner_models` (ja tarvittaessa `litellm_hetzner_key_secret`) gateway-jetille.
+   Ilman sitä Rebuild ei anna tokenia kontille.
+2. Lisää mallit jetin `config.yaml`-tiedostoon **Files**-välilehdellä, `model_list`:n loppuun ennen riviä
+   `litellm_settings:`:
+
+   ```yaml
+     - model_name: hetzner-glm-5-3-flash
+       litellm_params:
+         model: openai/zai-org/GLM-5.3-Flash
+         api_base: https://inference.hetzner.com/v1
+         api_key: os.environ/HETZNER_INFERENCE_TOKEN
+         extra_body:
+           reasoning_effort: low
+       model_info:
+         supports_function_calling: true
+   ```
+
+   `extra_body`-osan voi jättää pois, jolloin käytetään Hetznerin oletusta `max`. Lähetä tiedosto palvelimelle.
+3. **Stop → Rebuild → Start** (token on ympäristömuuttuja, joten pelkkä Restart ei riitä).
+4. Lisää malli Odoon avaimelle toiminnolla **Update key models** (luku 7.2), jos avain on rajattu malleihin.
+
+Odoossa: uusi AI Connection, sama Url ja avain, **Model** esim. `hetzner-glm-5-3-flash`.
+
+### 12.3 Mallin valinta
+
+| Malli | Koko | Hinta €/M tokenia (syöte / tuloste, alv 0 %) | Huomio |
+|---|---|---|---|
+| GLM 5.3 Flash | 320B | 0,10 / 0,40 | Nopea ja edullinen. Lukee myös kuvia. Aloita tästä. |
+| GLM 5.3 | 753B | 0,63 / 2,52 | Hetzner suosittelee agenttitehtäviin, joissa on monivaiheisia työkalukutsuja |
+
+Hinnat ja mallit Hetznerin sivulta 12/2026; tarkista ajantasaiset. Suomen kielen laatua Hetzner ei kerro,
+joten testaa omilla kysymyksillä. Rajoitukset: 100 pyyntöä minuutissa mallia ja tokenia kohden, yksi pyyntö
+enintään 300 s.
+
+### 12.4 Vianetsintä
+
+| Oire | Todennäköinen syy |
+|---|---|
+| `401` | Token väärin tai mallin tunniste väärin (isot ja pienet kirjaimet merkitsevät, tuntematon malli antaa 401) |
+| `429 ResourceExhausted - token limit exceeded` | Tokenin kuukausikatto täynnä. Nosta kattoa Hetzner Consolessa. |
+| `429` ilman tuota tekstiä | Yli 100 pyyntöä minuutissa |
+| Vastaus tyhjä, `finish_reason` = `length` | Päättely kulutti pyynnön `max_tokens`-rajan. Laske `litellm_hetzner_reasoning_effort`-arvoa. |
+| Hidas vastaus | `reasoning_effort` on `max` (oletus). Kokeile `low` tai `high`. |
